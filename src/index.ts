@@ -1,6 +1,9 @@
-import { Account, Address, ProxyNetworkProvider, Transaction, SmartContractQuery, StringValue } from "@multiversx/sdk-core";
+import { Account, Address, ProxyNetworkProvider, Transaction, Token } from "@multiversx/sdk-core";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
+import { writeFileSync, readFileSync, existsSync } from 'fs';
+import { Ed25519Keypair } from '@mysten/sui/keypairs/ed25519';
+import data from '../utk-voting-power.json' with { type: 'json' };
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -12,9 +15,59 @@ const sender = await Account.newFromPem(filePath);
 
 const conversionContract = Address.newFromBech32("erd1qqqqqqqqqqqqqpgqdc60rgndh94tw38xknd9gp5epkv8c2c78uqqvfhfzd");
 const stakingContract = Address.newFromBech32("erd1qqqqqqqqqqqqqpgqn48xakh0pzruq58pl47xdfmc9tz7wsht8uqq45k42e");
-const bridgeContract = Address.newFromBech32("erd1qqqqqqqqqqqqqpgqn48xakh0pzruq58pl47xdfmc9tz7wsht8uqq45k42e");
+const bridgeContract = Address.newFromBech32("erd1qqqqqqqqqqqqqpgq86kw4g2nuvfrstyudu3jyqwxq83k6pc08uqqnfc3qn");
 
-const impersonatedSender = Address.newFromBech32("erd18wdq89mrhfg0keu49kk5umnlrls06dldvuecmg7gur620zad00hs5dxta3");
+// Definește interfețele pentru tipuri
+interface VotingPowerBreakdown {
+  utk: {
+    raw_balance: string;
+    voting_power: string;
+    multiplier: string;
+  };
+  sutk: {
+    raw_balance: string;
+    voting_power: string;
+    multiplier: string;
+  };
+  hutk: {
+    raw_balance: string;
+    voting_power: string;
+    multiplier: string;
+  };
+  guilds: {
+    raw_balances: Record<string, string>;
+    total: string;
+    voting_power: string;
+    multiplier: string;
+  };
+  defi: {
+    raw_balances: Record<string, string>;
+    total_raw_balance: string;
+    utk_unwrapped: string;
+    voting_power: string;
+    multiplier: string;
+  };
+  metastaking: {
+    raw_balances: Record<string, string>;
+    total_raw_balance: string;
+    utk_unwrapped: string;
+    voting_power: string;
+    multiplier: string;
+  };
+  xoxno: {
+    xoxno_tokens: string;
+    xoxno_supplied: string;
+    total_balance: string;
+    voting_power: string;
+    multiplier: string;
+  };
+}
+
+interface AddressData {
+  address: string;
+  total_voting_power: string;
+  voting_power_breakdown: VotingPowerBreakdown;
+}
 
 function decimalToHex(value: string | bigint): string {
   let hex = BigInt(value).toString(16);
@@ -30,8 +83,35 @@ function sleep(ms: number): Promise<void> {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-async function sendConversionTransaction(tokenIdentifier: string, amount: string) {
+async function getTokenBalanceOfAccount(address: string, tokenIdentifier: string): Promise<bigint> {
+    const account = Address.newFromBech32(address);
+    let token = new Token({ identifier: tokenIdentifier }); 
+    let tokenOnNetwork = await customProxy.getTokenOfAccount(account, token);
+    return tokenOnNetwork.amount;
+}
+
+function saveKeypairToJson(keypair: Ed25519Keypair, mvxAddress: string, filename: string = 'sui_keypairs.json') {
+    let data: any[] = [];
+    
+    if (existsSync(filename)) {
+        const fileContent = readFileSync(filename, 'utf-8');
+        data = JSON.parse(fileContent);
+    }
+    
+    data.push({
+        mvxAddress: mvxAddress,
+        suiAddress: keypair.getPublicKey().toSuiAddress(),
+        privateKey: Buffer.from(keypair.getSecretKey()).toString('hex'),
+        publicKey: keypair.getPublicKey().toBase64(),
+    });
+    
+    writeFileSync(filename, JSON.stringify(data, null, 2));
+}
+
+
+async function sendConversionTransaction(tokenIdentifier: string, amount: string, impersonatedSenderAddress: string) {
     try {
+        const impersonatedSender = Address.newFromBech32(impersonatedSenderAddress);
         const impersonatedSenderAccount = await customProxy.getAccount(impersonatedSender);
         const endpoint = Buffer.from("convert").toString("hex");
         const inputTokenHex = Buffer.from("UTK-2f80e9").toString("hex");
@@ -69,16 +149,18 @@ async function sendConversionTransaction(tokenIdentifier: string, amount: string
     }
 }
 
-async function sendBridgeTransaction(tokenIdentifier: string, amount: string) {
+async function sendBridgeTransaction(tokenIdentifier: string, amount: string, impersonatedSenderAddress: string, suiRecipient: string) {
     try {
+        const impersonatedSender = Address.newFromBech32(impersonatedSenderAddress);
         const impersonatedSenderAccount = await customProxy.getAccount(impersonatedSender);
         const endpoint = Buffer.from("createTransaction").toString("hex");
         const amountHex = decimalToHex(amount);
         const tokenIdentifierHex = Buffer.from(tokenIdentifier).toString("hex");
 
-        const suiRecipient = "0xde91225b70964422bbaea44f2b77bf76e962eb7b1607039783bd2af31e96ce74";
+        let cleanAddress = suiRecipient.startsWith('0x') ? suiRecipient.slice(2) : suiRecipient;
+        // const suiRecipientHex = Buffer.from(cleanAddress).toString("hex");
 
-        const dataPayload = `ESDTTransfer@${tokenIdentifierHex}@${amountHex}@${endpoint}@${suiRecipient}`;
+        const dataPayload = `ESDTTransfer@${tokenIdentifierHex}@${amountHex}@${endpoint}@${cleanAddress}`;
 
         const tx = new Transaction({
             nonce: impersonatedSenderAccount.nonce,
@@ -96,8 +178,12 @@ async function sendBridgeTransaction(tokenIdentifier: string, amount: string) {
         const txHash = await customProxy.sendTransaction(tx);
 
         await customProxy.awaitTransactionCompleted(txHash);
-        console.log("✅Tx sent successfuly!");
-        console.log("\ntx hash:", txHash);
+        console.log("\n✅Tx sent successfuly!");
+        console.log("tx hash:", txHash);
+
+        const explorerBaseUrl = "https://testnet-tc-shadowfork-four.internal-explorer.multiversx.com/transactions";
+        const explorerUrl = `${explorerBaseUrl}/${txHash}`;
+        console.log(`🔗 View on Explorer: ${explorerUrl}\n`);
 
     } catch (error) {
         console.error("\nError on sending tx:", error);
@@ -105,8 +191,9 @@ async function sendBridgeTransaction(tokenIdentifier: string, amount: string) {
     }
 }
 
-async function sendStakeTransaction(tokenIdentifier: string, amount: string) {
+async function sendStakeTransaction(tokenIdentifier: string, amount: string, impersonatedSenderAddress: string) {
     try {
+        const impersonatedSender = Address.newFromBech32(impersonatedSenderAddress);
         const impersonatedSenderAccount = await customProxy.getAccount(impersonatedSender);
         const endpoint = Buffer.from("stakeFarm").toString("hex");
         const tokenIdentifierHex = Buffer.from(tokenIdentifier).toString("hex");
@@ -145,9 +232,58 @@ async function sendStakeTransaction(tokenIdentifier: string, amount: string) {
 
 
 async function main() {
-    // await sendConversionTransaction("XMN-ebb497", "27000000000000000000000");
-    // await sendConversionTransaction("LKXMN-ebb497", "3400000000000000000000");
-    await sendStakeTransaction("LKXMN-ebb497", "3400000000");
+    const typedData = data as AddressData[];
+    const addressesWithUTK = typedData
+        .filter(item => BigInt(item.voting_power_breakdown.utk.raw_balance) > 0n)
+        .map(item => item.address);
+
+    console.log(addressesWithUTK);
+
+    let index = 0;
+    while (index < addressesWithUTK.length) {
+        const address = addressesWithUTK[index];
+        if(!address) {
+            console.log(`No address found at index ${index}, skipping...`);
+            index++;
+            continue;
+        }
+
+        const utkBalance = await getTokenBalanceOfAccount(address, "UTK-2f80e9");
+        if (utkBalance === 0n) {
+            console.log(`Address ${address} has 0 UTK balance, skipping...`);
+            index++;
+            continue;
+        }
+
+        const keypair = new Ed25519Keypair();
+        const suiRecipient = keypair.getPublicKey().toSuiAddress();
+
+        switch (index % 3) {
+            case 0: // 3:1 ratio
+                await sendConversionTransaction("XMN-ebb497", utkBalance.toString(), address);
+                const xmnBalance = await getTokenBalanceOfAccount(address, "XMN-ebb497");
+                await sendBridgeTransaction("XMN-ebb497", xmnBalance.toString(), address, suiRecipient);
+                break;
+            case 1: // 1:1 staking on MultiversX
+                await sendConversionTransaction("LKXMN-ebb497", utkBalance.toString(), address);
+                const lkxmnBalance = await getTokenBalanceOfAccount(address, "LKXMN-ebb497");
+                await sendStakeTransaction("LKXMN-ebb497", lkxmnBalance.toString(), address);
+                break;
+            case 2: // 1:1 staking on Sui
+                await sendConversionTransaction("XMN-ebb497", utkBalance.toString(), address);
+                const xmnBalanceBoosted = await getTokenBalanceOfAccount(address, "XMN-ebb497");
+                await sendBridgeTransaction("XMN-ebb497", xmnBalanceBoosted.toString(), address, suiRecipient);
+
+                saveKeypairToJson(keypair, address);
+
+                break;
+        }
+
+        console.log(`Waiting 2 seconds before the next transaction... (${index+1}/${addressesWithUTK.length})`);
+        await sleep(2000); // 3 seconds
+        index++;
+    }
+
 }
 
 main()
