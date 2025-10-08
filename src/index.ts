@@ -52,6 +52,43 @@ async function sendConversionTransaction() {
     }
 }
 
+async function sendBridgeTransaction() {
+    try {
+        const inputToken = "UTK-2f80e9";
+        const outputToken = "";
+        const amount = 10_000n;
+
+        const inputTokenHex = Buffer.from(inputToken).toString("hex");
+        const outputTokenHex = Buffer.from(outputToken).toString("hex");
+        const amountHex = amount.toString(16);
+
+        const dataPayload = `ESDTTransfer@${inputTokenHex}@${amountHex}@convert@${outputTokenHex}`;
+
+        const tx = new Transaction({
+            nonce: impersonatedSenderAccount.nonce,
+            receiver: conversionContract,
+            sender: impersonatedSender,
+            gasLimit: 5000000n,
+            chainID: "1",
+            version: 1,
+            data: Buffer.from(dataPayload, 'utf8'),
+        });
+
+        tx.signature = await sender.signTransaction(tx);
+
+        console.log("sending tx...");
+        const txHash = await customProxy.sendTransaction(tx);
+
+        await customProxy.awaitTransactionCompleted(txHash);
+        console.log("✅Tx sent successfuly!");
+        console.log("\ntx hash:", txHash);
+
+    } catch (error) {
+        console.error("\nError on sending tx:", error);
+        throw error;
+    }
+}
+
 
 async function main() {
     await sendConversionTransaction();
