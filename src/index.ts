@@ -1,4 +1,4 @@
-import { Account, Address, ProxyNetworkProvider, Transaction, Token } from "@multiversx/sdk-core";
+import { Account, Address, ProxyNetworkProvider, Transaction, Token, SmartContractQuery } from "@multiversx/sdk-core";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { writeFileSync, readFileSync, existsSync } from 'fs';
@@ -17,7 +17,10 @@ const conversionContract = Address.newFromBech32("erd1qqqqqqqqqqqqqpgqdc60rgndh9
 const stakingContract = Address.newFromBech32("erd1qqqqqqqqqqqqqpgqn48xakh0pzruq58pl47xdfmc9tz7wsht8uqq45k42e");
 const bridgeContract = Address.newFromBech32("erd1qqqqqqqqqqqqqpgq86kw4g2nuvfrstyudu3jyqwxq83k6pc08uqqnfc3qn");
 
-// Definește interfețele pentru tipuri
+const XMNToken = "XMN-ebb497";
+const LKXMNToken = "LKXMN-ebb497";
+const UTKToken = "UTK-2f80e9";
+
 interface VotingPowerBreakdown {
   utk: {
     raw_balance: string;
@@ -90,7 +93,13 @@ async function getTokenBalanceOfAccount(address: string, tokenIdentifier: string
     return tokenOnNetwork.amount;
 }
 
-function saveKeypairToJson(keypair: Ed25519Keypair, mvxAddress: string, filename: string = 'sui_keypairs.json') {
+function saveKeypairToJson(
+    keypair: Ed25519Keypair, 
+    mvxAddress: string, 
+    utkAmount: bigint, 
+    isBoosted: boolean, 
+    filename: string = 'sui_keypairs.json'
+) {
     let data: any[] = [];
     
     if (existsSync(filename)) {
@@ -103,6 +112,8 @@ function saveKeypairToJson(keypair: Ed25519Keypair, mvxAddress: string, filename
         suiAddress: keypair.getPublicKey().toSuiAddress(),
         privateKey: Buffer.from(keypair.getSecretKey()).toString('hex'),
         publicKey: keypair.getPublicKey().toBase64(),
+        UTK_input: utkAmount ? utkAmount.toString() : "N/A",
+        boosted: isBoosted,
     });
     
     writeFileSync(filename, JSON.stringify(data, null, 2));
@@ -114,7 +125,7 @@ async function sendConversionTransaction(tokenIdentifier: string, amount: string
         const impersonatedSender = Address.newFromBech32(impersonatedSenderAddress);
         const impersonatedSenderAccount = await customProxy.getAccount(impersonatedSender);
         const endpoint = Buffer.from("convert").toString("hex");
-        const inputTokenHex = Buffer.from("UTK-2f80e9").toString("hex");
+        const inputTokenHex = Buffer.from(UTKToken).toString("hex");
         const outputTokenHex = Buffer.from(tokenIdentifier).toString("hex");
         const amountHex = decimalToHex(amount);
 
@@ -230,14 +241,11 @@ async function sendStakeTransaction(tokenIdentifier: string, amount: string, imp
     }
 }
 
-
 async function main() {
     const typedData = data as AddressData[];
     const addressesWithUTK = typedData
         .filter(item => BigInt(item.voting_power_breakdown.utk.raw_balance) > 0n)
         .map(item => item.address);
-
-    console.log(addressesWithUTK);
 
     let index = 0;
     while (index < addressesWithUTK.length) {
@@ -248,7 +256,7 @@ async function main() {
             continue;
         }
 
-        const utkBalance = await getTokenBalanceOfAccount(address, "UTK-2f80e9");
+        const utkBalance = await getTokenBalanceOfAccount(address, UTKToken);
         if (utkBalance === 0n) {
             console.log(`Address ${address} has 0 UTK balance, skipping...`);
             index++;
@@ -260,27 +268,31 @@ async function main() {
 
         switch (index % 3) {
             case 0: // 3:1 ratio
-                await sendConversionTransaction("XMN-ebb497", utkBalance.toString(), address);
-                const xmnBalance = await getTokenBalanceOfAccount(address, "XMN-ebb497");
-                await sendBridgeTransaction("XMN-ebb497", xmnBalance.toString(), address, suiRecipient);
+                await sendConversionTransaction(XMNToken, utkBalance.toString(), address);
+                const xmnBalance = await getTokenBalanceOfAccount(address, XMNToken);
+                await sendBridgeTransaction(XMNToken, xmnBalance.toString(), address, suiRecipient);
+
+                saveKeypairToJson(keypair, address, utkBalance/BigInt(10**18), false);
                 break;
             case 1: // 1:1 staking on MultiversX
-                await sendConversionTransaction("LKXMN-ebb497", utkBalance.toString(), address);
-                const lkxmnBalance = await getTokenBalanceOfAccount(address, "LKXMN-ebb497");
-                await sendStakeTransaction("LKXMN-ebb497", lkxmnBalance.toString(), address);
+                await sendConversionTransaction(LKXMNToken, utkBalance.toString(), address);
+                const lkxmnBalance = await getTokenBalanceOfAccount(address, LKXMNToken);
+                await sendStakeTransaction(LKXMNToken, lkxmnBalance.toString(), address);
+
+                // after 3 hours, unstake and bridge to Sui
                 break;
             case 2: // 1:1 staking on Sui
-                await sendConversionTransaction("XMN-ebb497", utkBalance.toString(), address);
-                const xmnBalanceBoosted = await getTokenBalanceOfAccount(address, "XMN-ebb497");
-                await sendBridgeTransaction("XMN-ebb497", xmnBalanceBoosted.toString(), address, suiRecipient);
+                await sendConversionTransaction(XMNToken, utkBalance.toString(), address);
+                const xmnBalanceBoosted = await getTokenBalanceOfAccount(address, XMNToken);
+                await sendBridgeTransaction(XMNToken, xmnBalanceBoosted.toString(), address, suiRecipient);
 
-                saveKeypairToJson(keypair, address);
-
+                saveKeypairToJson(keypair, address, utkBalance/BigInt(10**18), true);
+                // after bridge, stake on Sui
                 break;
         }
 
         console.log(`Waiting 2 seconds before the next transaction... (${index+1}/${addressesWithUTK.length})`);
-        await sleep(2000); // 3 seconds
+        await sleep(2000); // 2 seconds
         index++;
     }
 
