@@ -41,12 +41,13 @@ async function sendConversionTransaction() {
 
         console.log("sending tx...");
         const txHash = await customProxy.sendTransaction(tx);
-        console.log("tx hash:", txHash);
 
         await customProxy.awaitTransactionCompleted(txHash);
         console.log("✅Tx sent successfuly!");
+        console.log("\ntx hash:", txHash);
+
     } catch (error) {
-        console.error("error on sending tx:", error);
+        console.error("\nError on sending tx:", error);
         throw error;
     }
 }
