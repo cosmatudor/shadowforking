@@ -5,32 +5,36 @@ import { fileURLToPath } from "url";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-async function sendTransaction() {
+const customProxy = new ProxyNetworkProvider("https://proxy-shadowfork-four.elrond.ro");
+
+const filePath = join(__dirname, "../alice.pem");
+const sender = await Account.newFromPem(filePath);
+
+const conversionContract = Address.newFromBech32("")
+
+const impersonatedSender = Address.newFromBech32("erd1hev9k6ec8xg9dc2s3jt2fhrme6vhqmwsraxdrv5hn9qg3mnfk6us6nje6r");
+const impersonatedSenderAccount = await customProxy.getAccount(impersonatedSender);
+
+async function sendConversionTransaction() {
     try {
-        const customProxy = new ProxyNetworkProvider("https://proxy-shadowfork-four.elrond.ro");
+        const inputToken = "UTK-2f80e9";
+        const outputToken = "";
+        const amount = 10_000n;
 
-        const filePath = join(__dirname, "../alice.pem");
-        const sender = await Account.newFromPem(filePath);
+        const inputTokenHex = Buffer.from(inputToken).toString("hex");
+        const outputTokenHex = Buffer.from(outputToken).toString("hex");
+        const amountHex = amount.toString(16);
 
-        const receiver = Address.newFromBech32(
-            "erd1zewlg9us79vswjl62mxjc5hahhpwps0sdmes9v5zhp6ravwt38qs96n8rg"
-        );
-
-        const impersonatedSender = Address.newFromBech32(
-            "erd16xta8867juxzm0sqmfevpa5karkd3l5k9cspns6zj28auv7nugqqpph374"
-        );
-        const impersonatedSenderAccount = await customProxy.getAccount(impersonatedSender);
-        console.log("Impersonated sender balance:", impersonatedSenderAccount.balance.toString());
-        console.log("Impersonated sender nonce:", impersonatedSenderAccount.nonce.toString());
+        const dataPayload = `ESDTTransfer@${inputTokenHex}@${amountHex}@convert@${outputTokenHex}`;
 
         const tx = new Transaction({
             nonce: impersonatedSenderAccount.nonce,
-            value: 1000000000000000n,
-            receiver: receiver,
+            receiver: conversionContract,
             sender: impersonatedSender,
             gasLimit: 5000000n,
             chainID: "1",
             version: 1,
+            data: Buffer.from(dataPayload, 'utf8'),
         });
 
         tx.signature = await sender.signTransaction(tx);
@@ -41,16 +45,18 @@ async function sendTransaction() {
 
         await customProxy.awaitTransactionCompleted(txHash);
         console.log("✅Tx sent successfuly!");
-
-        const accountOnNetwork = await customProxy.getAccount(receiver);
-        console.log("balance", accountOnNetwork.balance.toString());
     } catch (error) {
         console.error("error on sending tx:", error);
         throw error;
     }
 }
 
-sendTransaction()
+
+async function main() {
+    await sendConversionTransaction();
+}
+
+main()
     .then(() => {
         process.exit(0);
     })
